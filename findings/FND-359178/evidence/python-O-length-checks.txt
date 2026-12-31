@@ -1,0 +1,138 @@
+Isolated Python 3.12 check of the pinned secp521r1 reference implementation
+================================================================================
+
+Target: BitcoinWaystone/bips, branch bips-secp521r1
+Commit: 4e6529a7e412a38498730c7822c78ea8332fe367
+Pin: PIN-EXT-ext-waystone-pr3-secp521r1
+File: bip-schnorr-secp521r1/reference.py
+Git blob SHA-1: f72163cf3874a793a030723451eb064e5e990e71
+Size: 15566 bytes (LF line endings, fetched through the GitHub contents API and
+written byte-for-byte after base64 decoding)
+
+Isolation
+---------
+WSL distro shrincs-build, Podman 4.9.3. The directory /home/builder/pin166543
+contains only the byte-exact reference.py and probe.py shown below. It is
+bind-mounted read-only and the container has no network:
+
+  podman run --rm --network none \
+    -v /home/builder/pin166543:/work:ro -w /work \
+    docker.io/library/python:3.12-alpine python3 probe.py
+
+The same command was run with "python3 -O" in place of "python3". Only the
+reference module's own pure-Python functions were called; nothing was fetched,
+installed or written inside the container.
+
+probe.py
+--------
+import hashlib
+import sys
+
+import reference as ref
+
+print("python", sys.version.split()[0], "optimize", sys.flags.optimize, "__debug__", __debug__)
+print("reference_blob_sha1_git", hashlib.sha1(b"blob %d\0" % len(open("reference.py", "rb").read()) + open("reference.py", "rb").read()).hexdigest())
+
+# A valid 131-byte signature for R = G, s = 1.
+sig = ref.sig_to_bytes(ref.G, 1)
+assert len(sig) == 131
+print("valid_sig.len", len(sig), "h", hex(sig[0]))
+
+# 70-byte buffer: first 66 bytes of a valid signature plus four nonzero bytes
+# where b[66:131] is sliced.
+short = sig[:66] + bytes([0x01, 0x02, 0x03, 0x04])
+assert len(short) == 70
+print("short.len", len(short), "short[66:131].hex", short[66:131].hex())
+
+try:
+    out = ref.sig_from_bytes(short)
+    if out is None:
+        print("sig_from_bytes(short70) -> None")
+    else:
+        (R, s) = out
+        print("sig_from_bytes(short70) -> tuple; R==G", R == ref.G, "s", s, "hex", hex(s))
+except BaseException as exc:
+    print("sig_from_bytes(short70) raised", type(exc).__name__, repr(str(exc)))
+
+# Direct call to scalar_from_bytes_checked with the exact 5-byte slice that
+# sig_from_bytes passes: bytes([h & 20]) + b[66:131] -> header 0x10 + 4 bytes.
+five = bytes([short[0] & 20]) + short[66:131]
+print("scalar_slice.len", len(five), "hex", five.hex())
+try:
+    s = ref.scalar_from_bytes_checked(five)
+    print("scalar_from_bytes_checked(5-byte) ->", s, "hex", hex(s) if s is not None else None)
+except BaseException as exc:
+    print("scalar_from_bytes_checked(5-byte) raised", type(exc).__name__, repr(str(exc)))
+
+# Same with header bit 2 set (h in 28..31): s = 2**520 + low 32 bits.
+sig_hi = ref.sig_to_bytes(ref.G, 2**520 + 1)
+short_hi = sig_hi[:66] + bytes([0x01, 0x02, 0x03, 0x04])
+print("short_hi.len", len(short_hi), "h", hex(short_hi[0]))
+try:
+    out = ref.sig_from_bytes(short_hi)
+    if out is None:
+        print("sig_from_bytes(short_hi70) -> None")
+    else:
+        (R, s) = out
+        print("sig_from_bytes(short_hi70) -> tuple; R==G", R == ref.G, "s", s, "equals_2^520+0x01020304", s == 2**520 + 0x01020304)
+except BaseException as exc:
+    print("sig_from_bytes(short_hi70) raised", type(exc).__name__, repr(str(exc)))
+
+# Public verification entry point rejects wrong length before calling sig_from_bytes.
+try:
+    ok = ref.schnorr_verify(b"msg", ref.point_to_bytes(ref.G), short)
+    print("schnorr_verify(short70) ->", ok)
+except BaseException as exc:
+    print("schnorr_verify(short70) raised", type(exc).__name__, repr(str(exc)))
+
+# Trailing bytes beyond 131 are also ignored when the assert is stripped.
+long_sig = sig + b"\xaa" * 10
+print("long_sig.len", len(long_sig))
+try:
+    out = ref.sig_from_bytes(long_sig)
+    if out is None:
+        print("sig_from_bytes(long141) -> None")
+    else:
+        (R, s) = out
+        print("sig_from_bytes(long141) -> tuple; R==G", R == ref.G, "s", s)
+except BaseException as exc:
+    print("sig_from_bytes(long141) raised", type(exc).__name__, repr(str(exc)))
+
+Exact output with default Python 3.12.16
+----------------------------------------
+python 3.12.16 optimize 0 __debug__ True
+reference_blob_sha1_git f72163cf3874a793a030723451eb064e5e990e71
+valid_sig.len 131 h 0x18
+short.len 70 short[66:131].hex 01020304
+sig_from_bytes(short70) raised AssertionError ''
+scalar_slice.len 5 hex 1001020304
+scalar_from_bytes_checked(5-byte) raised AssertionError ''
+short_hi.len 70 h 0x1c
+sig_from_bytes(short_hi70) raised AssertionError ''
+schnorr_verify(short70) raised ValueError 'The signature must be a 131-byte array.'
+long_sig.len 141
+sig_from_bytes(long141) raised AssertionError ''
+
+Exact output with python3 -O (optimize 1)
+-----------------------------------------
+python 3.12.16 optimize 1 __debug__ False
+reference_blob_sha1_git f72163cf3874a793a030723451eb064e5e990e71
+valid_sig.len 131 h 0x18
+short.len 70 short[66:131].hex 01020304
+sig_from_bytes(short70) -> tuple; R==G True s 16909060 hex 0x1020304
+scalar_slice.len 5 hex 1001020304
+scalar_from_bytes_checked(5-byte) -> 16909060 hex 0x1020304
+short_hi.len 70 h 0x1c
+sig_from_bytes(short_hi70) -> tuple; R==G True s 3432398830065304857490950399540696608634717650071652704697231729592771591698828026061279820330727277488648155695740429018560993999858321906287014145574437636 equals_2^520+0x01020304 True
+schnorr_verify(short70) raised ValueError 'The signature must be a 131-byte array.'
+long_sig.len 141
+sig_from_bytes(long141) -> tuple; R==G True s 1
+
+Conclusion
+----------
+Under python3 -O, the assert length checks at reference.py lines 117 and 133
+are removed. A direct sig_from_bytes call with a 70-byte buffer returns
+(G, 0x01020304) for header 0x18, or (G, 2**520 + 0x01020304) for header 0x1c;
+a 141-byte buffer returns (G, 1) and ignores the ten trailing bytes. The public
+schnorr_verify function still raises ValueError because lines 290-291 check
+len(sig) != 131 explicitly before calling sig_from_bytes.
